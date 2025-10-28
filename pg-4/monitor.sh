@@ -97,8 +97,22 @@ last_event_check=0
 last_health_check=0
 last_refresh=0
 
+# Wait for PostgreSQL to be ready before starting monitoring
+log "Waiting for PostgreSQL to be ready..."
+while ! gosu postgres pg_isready -h "$NODE_NAME" -p 5432 >/dev/null 2>&1; do
+  sleep 2
+done
+log "PostgreSQL is ready, starting monitoring loops"
+
 while true; do
   now=$(date +%s)
+  
+  # Check if PostgreSQL is still running
+  if ! gosu postgres pg_isready -h "$NODE_NAME" -p 5432 >/dev/null 2>&1; then
+    log "[critical] PostgreSQL is not responding, skipping this iteration"
+    sleep 5
+    continue
+  fi
 
   # --- Refresh layer ---
   if (( now - last_refresh >= REFRESH_INTERVAL )); then

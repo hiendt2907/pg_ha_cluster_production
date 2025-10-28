@@ -15,7 +15,14 @@ log() { echo "[$(date -Iseconds)] [monitor] $*"; }
 # Atomic write for last-known-primary (tmp+mv)
 function write_last_primary() {
   local primary="$1"
-  echo "$primary" > "$LAST_PRIMARY_FILE"
+  local tmp="${LAST_PRIMARY_FILE}.tmp"
+  printf "%s\n" "$primary" > "$tmp"
+  chmod 600 "$tmp" 2>/dev/null || true
+  chown postgres:postgres "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$LAST_PRIMARY_FILE"
+  sync
+  chmod 600 "$LAST_PRIMARY_FILE" 2>/dev/null || true
+  chown postgres:postgres "$LAST_PRIMARY_FILE" 2>/dev/null || true
 }
 
 trim() {
@@ -61,20 +68,37 @@ check_cluster_health() {
     return
   fi
 
-  while IFS=',' read -r node_id node_name role state upstream _; do
+  # CSV format: node_id,role_code,status_code
+  # role_code: 0=primary, 1=standby, 2=witness
+  # status_code: 0=down, 1=running
+  while IFS=',' read -r node_id role_code status_code; do
     node_id="$(trim "$node_id")"
-    role="$(normalize_status "$role")"
-    state="$(normalize_status "$state")"
+    role_code="$(trim "$role_code")"
+    status_code="$(trim "$status_code")"
+    
     if ! [[ "$node_id" =~ ^[0-9]+$ ]]; then
       continue
     fi
+    
+    # Skip witness nodes (role_code=2) from health calculation
+    if [ "$role_code" = "2" ]; then
+      continue
+    fi
+    
     total_nodes=$((total_nodes+1))
-    if [ "$state" = "running" ]; then
+    
+    # status_code: 1 = running
+    if [ "$status_code" = "1" ]; then
       online_nodes=$((online_nodes+1))
     fi
   done <<< "$status"
 
   local quorum=$(( total_nodes/2 + 1 ))
+
+  if [ "$total_nodes" -eq 0 ]; then
+    echo "UNKNOWN"
+    return
+  fi
 
   if [ "$total_nodes" -eq 1 ] && [ "$online_nodes" -eq 1 ]; then
     echo "GREEN"
@@ -97,8 +121,22 @@ last_event_check=0
 last_health_check=0
 last_refresh=0
 
+# Wait for PostgreSQL to be ready before starting monitoring
+log "Waiting for PostgreSQL to be ready..."
+while ! gosu postgres pg_isready -h "$NODE_NAME" -p 5432 >/dev/null 2>&1; do
+  sleep 2
+done
+log "PostgreSQL is ready, starting monitoring loops"
+
 while true; do
   now=$(date +%s)
+  
+  # Check if PostgreSQL is still running
+  if ! gosu postgres pg_isready -h "$NODE_NAME" -p 5432 >/dev/null 2>&1; then
+    log "[critical] PostgreSQL is not responding, skipping this iteration"
+    sleep 5
+    continue
+  fi
 
   # --- Refresh layer ---
   if (( now - last_refresh >= REFRESH_INTERVAL )); then
@@ -106,8 +144,15 @@ while true; do
     current_primary="$(get_current_primary)"
     if [ -n "$current_primary" ]; then
       write_last_primary "$current_primary"
+      # Only log if primary changed
+      if [ -f "$LAST_PRIMARY_FILE" ]; then
+        prev_primary=$(tail -n 1 "$LAST_PRIMARY_FILE" 2>/dev/null || echo "")
+        if [ "$prev_primary" != "$current_primary" ]; then
+          log "[refresh] Primary changed: $prev_primary → $current_primary"
+        fi
+      fi
     else
-      log "[refresh] Primary not determined from cluster show"
+      log "[refresh] WARNING: Primary not determined from cluster show"
     fi
   fi
 
@@ -115,12 +160,13 @@ while true; do
   if (( now - last_event_check >= EVENT_INTERVAL )); then
     last_event_check=$now
     events=$(gosu postgres repmgr -f "$REPMGR_CONF" cluster event --limit=50 2>/dev/null || true)
-    log "[event] Recent cluster events:"
-    echo "$events"
-
+    
+    # Only log if there are failover/promote events
     if echo "$events" | grep -Eiq 'promote|failover'; then
-      log "[event] Failover/promote detected → running cluster show"
-      cluster_info=$(gosu postgres repmgr -f "$REPMGR_CONF" cluster show 2>/dev/null || true)
+      log "[event] FAILOVER/PROMOTE detected!"
+      echo "$events" | grep -Ei 'promote|failover'
+      
+      cluster_info=$(gosu postgres repmgr -f "$REPMGR_CONF" cluster show --compact 2>/dev/null || true)
       echo "$cluster_info"
       
       # Extract promoted node from events
@@ -167,9 +213,9 @@ while true; do
   if (( now - last_health_check >= HEALTH_INTERVAL )); then
     last_health_check=$now
     health="$(check_cluster_health)"
-    if [ "$health" = "GREEN" ]; then
-      log "[health] Cluster health: GREEN"
-    else
+    
+    # Only log if NOT GREEN
+    if [ "$health" != "GREEN" ]; then
       confirmed="$health"
       for i in $(seq 1 5); do
         sleep 1
@@ -179,7 +225,8 @@ while true; do
           break
         fi
       done
-      log "[health] Cluster health: $confirmed"
+      log "[health] ⚠️  Cluster health: $confirmed (NOT GREEN!)"
+      gosu postgres repmgr -f "$REPMGR_CONF" cluster show --compact 2>/dev/null || true
     fi
   fi
 

@@ -1,23 +1,30 @@
-## Version Information
+2.0.0
 
-### Current Branch: railway
-### Version: 1.0.0-railway (in development)
+PostgreSQL HA Cluster - Production Ready
+=========================================
 
-### Version History
+Components:
+-----------
+- PostgreSQL: 17.6
+- Repmgr: 5.x
+- PgPool-II: 4.3.5
+- Docker Compose: 2.x
 
-#### v1.0.0-local (2025-10-28) - Docker Compose for Local/VPS
-- PostgreSQL 17.6 with Repmgr 5.3 (4 nodes + witness)
-- Pgpool-II 4.3.5 (2 instances)
-- Full monitoring stack (Grafana, Prometheus, Loki, Tempo, Mimir)
-- Dedicated monitoring user with pg_monitor role
-- PostgreSQL 17 compatible exporter queries
-- Secure password management with auto-generation
-- Deployment: Docker Compose with persistent volumes
+Features:
+---------
+✅ Automatic failover (15-30s)
+✅ Full cluster recovery
+✅ Self-healing nodes  
+✅ Read/write splitting via PgPool
+✅ Connection pooling
+✅ Special character password support
+✅ Dynamic primary discovery
+✅ Last-known-primary tracking
+✅ Monitoring stack (Grafana, Prometheus)
 
-#### v1.0.0-railway (planned)
-- Adapted for Railway.app deployment
-- Individual service deployment (no docker-compose)
-- Railway-compatible networking
-- Environment-based configuration
-- Volume management strategy for Railway
-- Deployment: Railway CLI
+Deployment:
+-----------
+- Docker Compose (Dev/Demo/Production)
+- 4 data nodes + 1 witness + 2 PgPool instances
+
+Last Updated: 2025-10-28

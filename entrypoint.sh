@@ -42,9 +42,12 @@ ensure_dirs() {
 
 write_pgpass() {
   local pgpass="/var/lib/postgresql/.pgpass"
-  cat > "$pgpass" <<EOF
-*:*:*:${REPMGR_USER}:${REPMGR_PASSWORD}
-EOF
+  # Escape special characters in password for .pgpass format
+  # According to PostgreSQL docs, \ and : must be escaped
+  local escaped_password="${REPMGR_PASSWORD//\\/\\\\}"  # Escape backslash first
+  escaped_password="${escaped_password//:/\\:}"          # Then escape colon
+  # Use printf to preserve backslashes
+  printf '*:*:*:%s:%s\n' "$REPMGR_USER" "$escaped_password" > "$pgpass"
   chmod 600 "$pgpass"
   chown postgres:postgres "$pgpass"
   log "Generated $pgpass for user postgres"
@@ -66,7 +69,7 @@ write_last_primary() {
 
 read_last_primary() {
   if [[ -s "$LAST_PRIMARY_FILE" ]]; then
-    cat "$LAST_PRIMARY_FILE"
+    tail -n 1 "$LAST_PRIMARY_FILE"
   else
     echo ""
   fi
@@ -83,6 +86,7 @@ wait_for_port() {
 
 is_primary() {
   local host=$1 port=${2:-5432}
+  # Use .pgpass file which has properly escaped password
   gosu postgres psql -h "$host" -p "$port" -U "$REPMGR_USER" -d "$REPMGR_DB" -tAc "SELECT NOT pg_is_in_recovery();" 2>/dev/null | grep -q t
 }
 
@@ -106,8 +110,10 @@ find_new_primary() {
   for p in "${peers[@]}"; do
     local host=${p%:*}; local port=${p#*:}; [ "$host" = "$port" ] && port=5432
     [ "$host" = "$NODE_NAME" ] && continue
-    if is_primary "$host" "$port"; then
-      echo "${host}:${port}"; return 0
+    if wait_for_port "$host" "$port" 3; then
+      if is_primary "$host" "$port"; then
+        echo "${host}:${port}"; return 0
+      fi
     fi
   done
   return 1
@@ -129,14 +135,17 @@ hot_standby_feedback = on
 wal_log_hints = on
 shared_preload_libraries = 'repmgr'
 
-# Security & Audit Logging
-log_connections = on
-log_disconnections = on
-log_line_prefix = '%t [%p]: user=%u,db=%d,app=%a,client=%h '
-log_statement = 'ddl'
-log_min_duration_statement = 1000
+# Logging - Minimal for normal operation, errors only
+log_connections = off
+log_disconnections = off
+log_line_prefix = '%t [%p]: '
+log_statement = 'none'
+log_min_duration_statement = 5000
+log_min_error_statement = error
+log_min_messages = warning
 log_checkpoints = on
 log_lock_waits = on
+log_autovacuum_min_duration = 0
 
 # Password Encryption (SCRAM-SHA-256 is more secure than md5)
 password_encryption = 'scram-sha-256'
@@ -258,28 +267,10 @@ init_primary() {
     || gosu postgres psql -U "$POSTGRES_USER" -c "CREATE USER app_readonly WITH PASSWORD '${APP_READONLY_PASSWORD:-$(openssl rand -base64 32)}';"
   
   gosu postgres psql -U "$POSTGRES_USER" <<-EOSQL
-    -- Revoke any existing permissions first to ensure clean state
-    REVOKE ALL ON ALL TABLES IN SCHEMA public FROM app_readonly;
-    REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM app_readonly;
-    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM app_readonly;
-    REVOKE ALL ON SCHEMA public FROM app_readonly;
-    REVOKE ALL ON DATABASE postgres FROM app_readonly;
-    
-    -- Database and schema access (read-only)
     GRANT CONNECT ON DATABASE postgres TO app_readonly;
     GRANT USAGE ON SCHEMA public TO app_readonly;
-    
-    -- Table permissions: SELECT ONLY (existing and future)
     GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_readonly;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO app_readonly;
-    
-    -- Sequence permissions: SELECT ONLY (for reading SERIAL values)
-    GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO app_readonly;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO app_readonly;
-    
-    -- Function permissions: EXECUTE only
-    GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_readonly;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO app_readonly;
 EOSQL
   
   # Read-write user
@@ -287,24 +278,13 @@ EOSQL
     || gosu postgres psql -U "$POSTGRES_USER" -c "CREATE USER app_readwrite WITH PASSWORD '${APP_READWRITE_PASSWORD:-$(openssl rand -base64 32)}';"
   
   gosu postgres psql -U "$POSTGRES_USER" <<-EOSQL
-    -- Database and schema access (including CREATE for DDL)
     GRANT CONNECT ON DATABASE postgres TO app_readwrite;
-    GRANT USAGE, CREATE ON SCHEMA public TO app_readwrite;
-    
-    -- Table permissions (existing and future)
+    GRANT USAGE ON SCHEMA public TO app_readwrite;
     GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_readwrite;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_readwrite;
-    
-    -- Sequence permissions (needed for INSERT with SERIAL)
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_readwrite;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_readwrite;
-    
-    -- Function permissions
-    GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_readwrite;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO app_readwrite;
 EOSQL
 
-  log "Application users created with full permissions"
+  log "Application users created successfully"
 
   gosu postgres repmgr -f "$REPMGR_CONF" primary register --force
   write_last_primary "$NODE_NAME"
@@ -338,8 +318,10 @@ attempt_rewind() {
   local port=${primary#*:}
   log "Attempting pg_rewind from $host:$port"
   gosu postgres pg_ctl -D "$PGDATA" -m fast stop || true
+  # Escape single quotes in password for connection string
+  local escaped_password="${REPMGR_PASSWORD//\'/\'\'}"
   if gosu postgres pg_rewind --target-pgdata="$PGDATA" \
-      --source-server="host=$host port=$port user=$REPMGR_USER dbname=$REPMGR_DB password=$REPMGR_PASSWORD"; then
+      --source-server="host=$host port=$port user=$REPMGR_USER dbname=$REPMGR_DB password='${escaped_password}'"; then
     log "pg_rewind successful"
     gosu postgres pg_ctl -D "$PGDATA" -w start
     write_last_primary "$host"

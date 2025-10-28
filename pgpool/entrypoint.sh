@@ -47,13 +47,50 @@ sed -i "s/^sr_check_password = .*/sr_check_password = '${REPMGR_PASSWORD}'/" /et
 sed -i "s/^health_check_password = .*/health_check_password = '${REPMGR_PASSWORD}'/" /etc/pgpool-II/pgpool.conf
 sed -i "s/^wd_lifecheck_password = .*/wd_lifecheck_password = '${REPMGR_PASSWORD}'/" /etc/pgpool-II/pgpool.conf
 
-# Wait for primary PostgreSQL to be ready
-echo "[$(date)] Waiting for pg-1 (primary) to be ready..."
-until PGPASSWORD=$POSTGRES_PASSWORD psql -h pg-1 -U postgres -d postgres -c "SELECT 1" > /dev/null 2>&1; do
-  echo "  Waiting for pg-1..."
-  sleep 2
+# Discover and wait for current primary (dynamic discovery)
+echo "[$(date)] Discovering current primary in cluster..."
+
+find_primary() {
+  local nodes="pg-1 pg-2 pg-3 pg-4"
+  for node in $nodes; do
+    # Check if PostgreSQL is running
+    if ! PGPASSWORD=$REPMGR_PASSWORD psql -h $node -U repmgr -d postgres -c "SELECT 1" > /dev/null 2>&1; then
+      continue
+    fi
+    
+    # Check if this node is primary (NOT in recovery)
+    is_primary=$(PGPASSWORD=$REPMGR_PASSWORD psql -h $node -U repmgr -d postgres -tAc "SELECT NOT pg_is_in_recovery();" 2>/dev/null)
+    if [ "$is_primary" = "t" ]; then
+      echo "$node"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Wait for any primary to become available
+RETRY_COUNT=0
+MAX_RETRIES=60
+PRIMARY_NODE=""
+
+while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+  PRIMARY_NODE=$(find_primary)
+  if [ -n "$PRIMARY_NODE" ]; then
+    echo "  ✓ Found primary: $PRIMARY_NODE"
+    break
+  fi
+  echo "  Waiting for primary... (attempt $((RETRY_COUNT + 1))/$MAX_RETRIES)"
+  sleep 5
+  RETRY_COUNT=$((RETRY_COUNT + 1))
 done
-echo "  ✓ pg-1 is ready!"
+
+if [ -z "$PRIMARY_NODE" ]; then
+  echo "  ✗ ERROR: No primary found after ${MAX_RETRIES} attempts!"
+  echo "  Please check cluster status manually."
+  exit 1
+fi
+
+echo "[$(date)] Primary node is: $PRIMARY_NODE - proceeding with setup..."
 
 # Create pool_passwd file with user credentials
 # For SCRAM-SHA-256, pgpool needs to query backend, so we use text format
@@ -77,9 +114,9 @@ chown postgres:postgres /etc/pgpool-II/*
 chmod 600 /etc/pgpool-II/pool_passwd
 chmod 600 /etc/pgpool-II/pcp.conf
 
-# Create pgpool user in PostgreSQL if not exists
-echo "[$(date)] Creating pgpool user in PostgreSQL..."
-PGPASSWORD=$POSTGRES_PASSWORD psql -h pg-1 -U postgres -d postgres <<-EOSQL 2>/dev/null || true
+# Create pgpool user in PostgreSQL if not exists (on primary node)
+echo "[$(date)] Creating pgpool user on primary ($PRIMARY_NODE)..."
+PGPASSWORD=$POSTGRES_PASSWORD psql -h $PRIMARY_NODE -U postgres -d postgres <<-EOSQL 2>/dev/null || true
     DO \$\$
     BEGIN
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pgpool') THEN
@@ -92,7 +129,7 @@ PGPASSWORD=$POSTGRES_PASSWORD psql -h pg-1 -U postgres -d postgres <<-EOSQL 2>/d
     GRANT CONNECT ON DATABASE postgres TO pgpool;
 EOSQL
 
-echo "[$(date)] Pgpool user created/verified"
+echo "[$(date)] Pgpool user created/verified on $PRIMARY_NODE"
 
 # Test backend connections
 echo "[$(date)] Testing backend connections..."

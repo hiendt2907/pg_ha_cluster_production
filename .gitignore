@@ -1,11 +1,10 @@
 # Sensitive files - DO NOT COMMIT
-cluster-security-info.txt
-cluster-info.txt
-
-# Environment files
 .env
 .env.local
 .env.*.local
+.env.backup.*
+cluster-security-info.txt
+cluster-info.txt
 
 # Railway CLI
 .railway
@@ -31,6 +30,8 @@ yarn-error.log*
 *.tmp
 *.bak
 *.backup
+.cleanup-summary.txt
 
-# Docker compose file
-docker-compose.yml
+# Docker volumes (optional - uncomment if you want to ignore)
+# pg-data-*
+# monitoring-data

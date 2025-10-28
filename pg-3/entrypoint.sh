@@ -42,9 +42,12 @@ ensure_dirs() {
 
 write_pgpass() {
   local pgpass="/var/lib/postgresql/.pgpass"
-  cat > "$pgpass" <<EOF
-*:*:*:${REPMGR_USER}:${REPMGR_PASSWORD}
-EOF
+  # Escape special characters in password for .pgpass format
+  # According to PostgreSQL docs, \ and : must be escaped
+  local escaped_password="${REPMGR_PASSWORD//\\/\\\\}"  # Escape backslash first
+  escaped_password="${escaped_password//:/\\:}"          # Then escape colon
+  # Use printf to preserve backslashes
+  printf '*:*:*:%s:%s\n' "$REPMGR_USER" "$escaped_password" > "$pgpass"
   chmod 600 "$pgpass"
   chown postgres:postgres "$pgpass"
   log "Generated $pgpass for user postgres"
@@ -83,6 +86,7 @@ wait_for_port() {
 
 is_primary() {
   local host=$1 port=${2:-5432}
+  # Use .pgpass file which has properly escaped password
   gosu postgres psql -h "$host" -p "$port" -U "$REPMGR_USER" -d "$REPMGR_DB" -tAc "SELECT NOT pg_is_in_recovery();" 2>/dev/null | grep -q t
 }
 
@@ -106,8 +110,10 @@ find_new_primary() {
   for p in "${peers[@]}"; do
     local host=${p%:*}; local port=${p#*:}; [ "$host" = "$port" ] && port=5432
     [ "$host" = "$NODE_NAME" ] && continue
-    if is_primary "$host" "$port"; then
-      echo "${host}:${port}"; return 0
+    if wait_for_port "$host" "$port" 3; then
+      if is_primary "$host" "$port"; then
+        echo "${host}:${port}"; return 0
+      fi
     fi
   done
   return 1
@@ -188,10 +194,12 @@ EOF
 }
 
 write_repmgr_conf() {
+  # Escape single quotes in password for use in conninfo string
+  local escaped_repmgr_password="${REPMGR_PASSWORD//\'/\'\'}"
   cat > "$REPMGR_CONF" <<EOF
 node_id=${NODE_ID}
 node_name='${NODE_NAME}'
-conninfo='host=${NODE_NAME} port=${PG_PORT} user=${REPMGR_USER} dbname=${REPMGR_DB} password=${REPMGR_PASSWORD}'
+conninfo='host=${NODE_NAME} port=${PG_PORT} user=${REPMGR_USER} dbname=${REPMGR_DB} password='\''${escaped_repmgr_password}'\'''
 data_directory='${PGDATA}'
 
 log_level=INFO
@@ -309,8 +317,10 @@ attempt_rewind() {
   local port=${primary#*:}
   log "Attempting pg_rewind from $host:$port"
   gosu postgres pg_ctl -D "$PGDATA" -m fast stop || true
+  # Escape single quotes in password for connection string
+  local escaped_password="${REPMGR_PASSWORD//\'/\'\'}"
   if gosu postgres pg_rewind --target-pgdata="$PGDATA" \
-      --source-server="host=$host port=$port user=$REPMGR_USER dbname=$REPMGR_DB password=$REPMGR_PASSWORD"; then
+      --source-server="host=$host port=$port user=$REPMGR_USER dbname=$REPMGR_DB password='${escaped_password}'"; then
     log "pg_rewind successful"
     gosu postgres pg_ctl -D "$PGDATA" -w start
     write_last_primary "$host"

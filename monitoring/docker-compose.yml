@@ -1,0 +1,350 @@
+# ============================================================================
+# LGTM+ Stack for PostgreSQL HA Cluster Monitoring
+# ============================================================================
+# L - Loki (Logs)
+# G - Grafana (Visualization)
+# T - Tempo (Traces)
+# M - Mimir (Metrics - long-term Prometheus storage)
+# + - Prometheus, Alertmanager, Exporters
+# ============================================================================
+
+
+networks:
+  monitoring:
+    driver: bridge
+  pg_cluster:
+    external: true
+    name: new_pg_cluster_clone_default  # Connect to existing PostgreSQL cluster network
+
+volumes:
+  mimir_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+  alertmanager_data:
+
+services:
+  # ========================================
+  # EXPORTERS - Data Collection
+  # ========================================
+
+  # PostgreSQL Exporter for each node
+  postgres_exporter_pg1:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: postgres_exporter_pg1
+    networks:
+      - monitoring
+      - pg_cluster
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@pg-1:5432/postgres?sslmode=disable"
+      PG_EXPORTER_EXTEND_QUERY_PATH: "/etc/postgres_exporter/queries.yaml"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    volumes:
+      - ./config/postgres-exporter-queries.yaml:/etc/postgres_exporter/queries.yaml:ro
+    ports:
+      - "9187:9187"
+    restart: unless-stopped
+    labels:
+      cluster: "pg_ha_cluster"
+      node: "pg-1"
+      role: "primary"
+
+  postgres_exporter_pg2:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: postgres_exporter_pg2
+    networks:
+      - monitoring
+      - pg_cluster
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@pg-2:5432/postgres?sslmode=disable"
+      PG_EXPORTER_EXTEND_QUERY_PATH: "/etc/postgres_exporter/queries.yaml"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    volumes:
+      - ./config/postgres-exporter-queries.yaml:/etc/postgres_exporter/queries.yaml:ro
+    ports:
+      - "9188:9187"
+    restart: unless-stopped
+    labels:
+      cluster: "pg_ha_cluster"
+      node: "pg-2"
+      role: "standby"
+
+  postgres_exporter_pg3:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: postgres_exporter_pg3
+    networks:
+      - monitoring
+      - pg_cluster
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@pg-3:5432/postgres?sslmode=disable"
+      PG_EXPORTER_EXTEND_QUERY_PATH: "/etc/postgres_exporter/queries.yaml"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    volumes:
+      - ./config/postgres-exporter-queries.yaml:/etc/postgres_exporter/queries.yaml:ro
+    ports:
+      - "9189:9187"
+    restart: unless-stopped
+    labels:
+      cluster: "pg_ha_cluster"
+      node: "pg-3"
+      role: "standby"
+
+  postgres_exporter_pg4:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: postgres_exporter_pg4
+    networks:
+      - monitoring
+      - pg_cluster
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@pg-4:5432/postgres?sslmode=disable"
+      PG_EXPORTER_EXTEND_QUERY_PATH: "/etc/postgres_exporter/queries.yaml"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    volumes:
+      - ./config/postgres-exporter-queries.yaml:/etc/postgres_exporter/queries.yaml:ro
+    ports:
+      - "9190:9187"
+    restart: unless-stopped
+    labels:
+      cluster: "pg_ha_cluster"
+      node: "pg-4"
+      role: "standby"
+
+  # ProxySQL Exporter - Custom metrics via stats tables
+  # DISABLED: ProxySQL exporter (no ProxySQL service yet)
+  # Uncomment when ProxySQL is running
+  #   proxysql_exporter:
+  #     profiles:
+  #       - with-proxysql
+  #     image: prom/mysqld-exporter:v0.15.1
+  #     container_name: proxysql_exporter
+  #     networks:
+  #       - monitoring
+  #       - pg_cluster
+  #     command:
+  #       - '--collect.info_schema.processlist'
+  #       - '--collect.global_status'
+  #       - '--collect.global_variables'
+  #     environment:
+  #       DATA_SOURCE_NAME: "admin:${PROXYSQL_ADMIN_PASSWORD:-admin}@tcp(proxysql:6032)/"
+  #     ports:
+  #       - "9104:9104"
+  #     restart: unless-stopped
+  #     labels:
+  #       cluster: "pg_ha_cluster"
+  #       service: "proxysql"
+  # 
+  #   # Node Exporter - System metrics (CPU, RAM, Disk, Network)
+  node_exporter:
+    image: prom/node-exporter:v1.7.0
+    container_name: node_exporter
+    networks:
+      - monitoring
+    command:
+      - '--path.rootfs=/host'
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+      - '--collector.netdev.device-exclude=^(veth.*|docker.*|br-.*)'
+    volumes:
+      - /:/host:ro,rslave
+    ports:
+      - "9100:9100"
+    restart: unless-stopped
+
+  # cAdvisor - Container metrics
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.47.2
+    container_name: cadvisor
+    networks:
+      - monitoring
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg
+
+  # ========================================
+  # MIMIR - Long-term Metrics Storage
+  # ========================================
+
+  mimir:
+    image: grafana/mimir:2.11.0
+    container_name: mimir
+    networks:
+      - monitoring
+    command:
+      - '-config.file=/etc/mimir/mimir.yaml'
+      - '-target=all'
+    volumes:
+      - ./config/mimir.yaml:/etc/mimir/mimir.yaml:ro
+      - mimir_data:/data
+    ports:
+      - "9009:9009"  # HTTP
+      - "9095:9095"  # gRPC
+    restart: unless-stopped
+    environment:
+      MIMIR_DISTRIBUTOR_RING_INSTANCE_ADDR: "mimir"
+
+  # ========================================
+  # LOKI - Log Aggregation
+  # ========================================
+
+  loki:
+    image: grafana/loki:2.9.3
+    container_name: loki
+    networks:
+      - monitoring
+    command:
+      - '-config.file=/etc/loki/loki.yaml'
+    volumes:
+      - ./config/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    restart: unless-stopped
+    environment:
+      LOKI_STORAGE_PATH: "/loki"
+
+  # Promtail - Log shipper for Loki
+  promtail:
+    image: grafana/promtail:2.9.3
+    container_name: promtail
+    networks:
+      - monitoring
+      - pg_cluster
+    command:
+      - '-config.file=/etc/promtail/promtail.yaml'
+    volumes:
+      - ./config/promtail.yaml:/etc/promtail/promtail.yaml:ro
+      - /var/log:/var/log:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    restart: unless-stopped
+    depends_on:
+      - loki
+
+  # ========================================
+  # TEMPO - Distributed Tracing
+  # ========================================
+
+  tempo:
+    image: grafana/tempo:2.3.1
+    container_name: tempo
+    networks:
+      - monitoring
+    command:
+      - '-config.file=/etc/tempo/tempo.yaml'
+    volumes:
+      - ./config/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "3200:3200"   # HTTP
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "9411:9411"   # Zipkin
+      - "14268:14268" # Jaeger
+    restart: unless-stopped
+
+  # ========================================
+  # PROMETHEUS - Metrics Collection & Scraping
+  # ========================================
+
+  prometheus:
+    image: prom/prometheus:v2.48.1
+    container_name: prometheus
+    networks:
+      - monitoring
+      - pg_cluster
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+      - '--storage.tsdb.retention.size=5GB'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+      - '--enable-feature=exemplar-storage'
+      - '--enable-feature=native-histograms'
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./config/alerts/:/etc/prometheus/alerts/:ro
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  # ========================================
+  # ALERTMANAGER - Alert Routing & Notification
+  # ========================================
+
+  alertmanager:
+    image: prom/alertmanager:v0.26.0
+    container_name: alertmanager
+    networks:
+      - monitoring
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      - '--web.external-url=http://localhost:9093'
+      - '--cluster.advertise-address=0.0.0.0:9093'
+    volumes:
+      - ./config/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "9093:9093"
+    restart: unless-stopped
+
+  # ========================================
+  # GRAFANA - Unified Observability Platform
+  # ========================================
+
+  grafana:
+    image: grafana/grafana:10.2.3
+    container_name: grafana
+    networks:
+      - monitoring
+    environment:
+      # Security
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      
+      # Server
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_SERVER_DOMAIN: localhost
+      
+      # Plugins
+      GF_INSTALL_PLUGINS: grafana-clock-panel,grafana-piechart-panel,grafana-polystat-panel
+      
+      # Features
+      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor,metricsSummary,tempoSearch,tempoServiceGraph,tempoApmTable"
+      
+      # Unified Alerting
+      GF_UNIFIED_ALERTING_ENABLED: "true"
+      GF_ALERTING_ENABLED: "false"
+      
+      # Database (SQLite for simplicity)
+      GF_DATABASE_TYPE: sqlite3
+      GF_DATABASE_PATH: /var/lib/grafana/grafana.db
+      
+      # Analytics
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+      - mimir
