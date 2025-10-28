@@ -1,0 +1,23 @@
+## Version Information
+
+### Current Branch: railway
+### Version: 1.0.0-railway (in development)
+
+### Version History
+
+#### v1.0.0-local (2025-10-28) - Docker Compose for Local/VPS
+- PostgreSQL 17.6 with Repmgr 5.3 (4 nodes + witness)
+- Pgpool-II 4.3.5 (2 instances)
+- Full monitoring stack (Grafana, Prometheus, Loki, Tempo, Mimir)
+- Dedicated monitoring user with pg_monitor role
+- PostgreSQL 17 compatible exporter queries
+- Secure password management with auto-generation
+- Deployment: Docker Compose with persistent volumes
+
+#### v1.0.0-railway (planned)
+- Adapted for Railway.app deployment
+- Individual service deployment (no docker-compose)
+- Railway-compatible networking
+- Environment-based configuration
+- Volume management strategy for Railway
+- Deployment: Railway CLI
