@@ -1,0 +1,59 @@
+version: '3.8'
+
+services:
+  # Main Loyalty API
+  loyalty-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: loyalty-api
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=postgresql+asyncpg://app_readwrite:ChangeMeToSecurePassword789@pgpool-1:5432/loyalty
+      - DATABASE_READ_URLS=postgresql+asyncpg://app_readonly:ChangeMeToSecurePassword012@pgpool-1:5432/loyalty,postgresql+asyncpg://app_readonly:ChangeMeToSecurePassword012@pgpool-2:5432/loyalty
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - JWT_ACCESS_TOKEN_EXPIRE_MINUTES=60
+      - JWT_REFRESH_TOKEN_EXPIRE_DAYS=7
+      - ALLOWED_ORIGINS=*
+      - DEFAULT_POINT_EXPIRY_DAYS=365
+      - RECONCILIATION_BATCH_SIZE=10000
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+    depends_on:
+      - pgpool-1
+      - pgpool-2
+    networks:
+      - pg_ha_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Admin Portal
+  loyalty-admin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: loyalty-admin
+    ports:
+      - "8001:8001"
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=postgresql+asyncpg://app_readwrite:ChangeMeToSecurePassword789@pgpool-1:5432/loyalty
+      - DATABASE_READ_URLS=postgresql+asyncpg://app_readonly:ChangeMeToSecurePassword012@pgpool-1:5432/loyalty,postgresql+asyncpg://app_readonly:ChangeMeToSecurePassword012@pgpool-2:5432/loyalty
+      - ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY}
+    command: uvicorn admin_portal.main:app --host 0.0.0.0 --port 8001
+    depends_on:
+      - pgpool-1
+      - pgpool-2
+    networks:
+      - pg_ha_network
+    restart: unless-stopped
+
+networks:
+  pg_ha_network:
+    external: true

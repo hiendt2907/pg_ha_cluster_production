@@ -6,6 +6,60 @@ Production-ready PostgreSQL 17.6 HA cluster with automatic failover, self-healin
 
 ---
 
+## 📁 Project Structure
+
+```
+pg_ha_cluster_production/
+├── docker-compose.yml           # Main orchestration
+├── .env                        # Environment variables
+├── README.md                   # This file
+├── QUICK_START.md             # Quick start guide
+├── VERSION                    # Version info
+├── RESTRUCTURE_SUMMARY.md     # Project structure changes
+│
+├── postgresql/                 # PostgreSQL nodes (pg-1, pg-2, pg-3, pg-4)
+│   ├── Dockerfile              # PostgreSQL + repmgr image
+│   ├── entrypoint.sh           # Cluster logic & auto-recovery
+│   └── monitor.sh              # Health monitoring
+│
+├── pgpool/                     # PgPool-II connection pooler
+│   ├── Dockerfile              # PgPool image
+│   ├── entrypoint.sh           # PgPool startup logic
+│   ├── pgpool.conf            # PgPool configuration
+│   ├── pool_hba.conf          # PgPool authentication
+│   └── pcp.conf               # PCP (PgPool Control Protocol)
+│
+├── witness/                    # Witness node (quorum voting only)
+│   ├── Dockerfile              # Lightweight PostgreSQL
+│   ├── entrypoint.sh           # Witness-specific logic
+│   └── monitor.sh              # Basic monitoring
+│
+├── scripts/                    # Utility scripts
+│   ├── generate-passwords.sh   # Generate secure passwords
+│   ├── setup-monitoring-user.sh
+│   ├── setup-app-users.sh
+│   └── test_full_flow.sh       # End-to-end testing
+│
+├── docs/                       # Documentation
+│   ├── DEPLOYMENT.md            # Deployment guide
+│   ├── SCALING_GUIDE.md         # Scaling instructions
+│   └── SECURITY.md              # Security hardening
+│
+├── monitoring/                 # Observability stack (optional)
+│   ├── docker-compose.yml      # Prometheus, Grafana, etc.
+│   └── config/                 # Monitoring configs
+│
+└── extras/                     # Non-core components
+    ├── loyalty-api/            # Example FastAPI application
+    ├── loyalty-app/            # Example applications
+    ├── reference_core_fastapi/ # Reference implementation
+    ├── test-app/               # Test applications
+    ├── pg-1/ pg-2/ pg-3/ pg-4/ # Legacy node directories
+    ├── railway-deployment/     # Railway.app deployment files
+    ├── COMPLETE_DOCUMENTATION.md
+    └── PROJECT_SUMMARY.md
+```
+
 ## 🎯 What This Cluster Does
 
 ### ✅ Core Features

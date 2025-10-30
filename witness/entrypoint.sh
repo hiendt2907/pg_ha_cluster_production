@@ -194,9 +194,34 @@ EOF
 }
 
 write_repmgr_conf() {
-  # Escape single quotes in password for use in conninfo string
-  local escaped_repmgr_password="${REPMGR_PASSWORD//\'/\'\'}"
-  cat > "$REPMGR_CONF" <<EOF
+  if [ "$IS_WITNESS" = "true" ]; then
+    # Witness repmgr.conf - connects to its local PostgreSQL for metadata storage
+    cat > "$REPMGR_CONF" <<EOF
+node_id=${NODE_ID}
+node_name='${NODE_NAME}'
+conninfo='host=${NODE_NAME} port=${PG_PORT} user=${REPMGR_USER} dbname=${REPMGR_DB} password=${REPMGR_PASSWORD}'
+data_directory='${PGDATA}'
+
+log_level=INFO
+log_facility=STDERR
+use_replication_slots=no
+service_start_command='gosu postgres pg_ctl -D ${PGDATA} -w start'
+service_stop_command='gosu postgres pg_ctl -D ${PGDATA} -m fast stop'
+monitor_interval_secs=5
+connection_check_type=ping
+reconnect_attempts=6
+reconnect_interval=5
+failover=automatic
+promote_command='echo "Witness cannot promote"'
+follow_command='echo "Witness cannot follow"'
+priority=0
+location='default'
+EOF
+  else
+    # Normal PostgreSQL node repmgr.conf
+    # Escape single quotes in password for use in conninfo string
+    local escaped_repmgr_password="${REPMGR_PASSWORD//\'/\'\'}"
+    cat > "$REPMGR_CONF" <<EOF
 node_id=${NODE_ID}
 node_name='${NODE_NAME}'
 conninfo='host=${NODE_NAME} port=${PG_PORT} user=${REPMGR_USER} dbname=${REPMGR_DB} password='\''${escaped_repmgr_password}'\'''
@@ -217,6 +242,7 @@ follow_command='repmgr standby follow -f /etc/repmgr/repmgr.conf --log-to-file'
 priority=$((200 - NODE_ID))
 location='default'
 EOF
+  fi
 }
 
 safe_clear_pgdata() {
@@ -366,6 +392,14 @@ if [ "$IS_WITNESS" = "true" ]; then
   write_pg_hba
   write_postgresql_conf
   gosu postgres pg_ctl -D "$PGDATA" -w start
+
+  # Create repmgr user and database for witness local metadata
+  log "Creating repmgr user and database for witness..."
+  gosu postgres psql -U "$POSTGRES_USER" -tc "SELECT 1 FROM pg_roles WHERE rolname='${REPMGR_USER}'" | grep -q 1 \
+    || gosu postgres psql -U "$POSTGRES_USER" -c "CREATE ROLE ${REPMGR_USER} WITH LOGIN REPLICATION SUPERUSER PASSWORD '${REPMGR_PASSWORD}';"
+
+  gosu postgres psql -U "$POSTGRES_USER" -tc "SELECT 1 FROM pg_database WHERE datname='${REPMGR_DB}'" | grep -q 1 \
+    || gosu postgres psql -U "$POSTGRES_USER" -c "CREATE DATABASE ${REPMGR_DB} OWNER ${REPMGR_USER};"
 
   # Resolve primary via last-known-primary or discovery
   lk_primary="$(read_last_primary)"
